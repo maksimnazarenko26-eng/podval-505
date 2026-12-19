@@ -1,1 +1,5 @@
-.env\n*.db\n__pycache__/\n*.pyc\n
+.env
+*.db
+__pycache__/
+*.py[cod]
+.venv/
