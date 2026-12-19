@@ -2,6 +2,11 @@ name: Test Telegram bot
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/test-bot.yml"
 
 jobs:
   run-bot:
