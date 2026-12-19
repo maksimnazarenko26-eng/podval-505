@@ -1,0 +1,1 @@
+aiogram>=3.13,<4.0\naiosqlite>=0.20,<1.0\n
