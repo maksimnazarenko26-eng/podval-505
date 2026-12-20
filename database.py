@@ -19,6 +19,40 @@ async def init_db():
         column_names = {row[1] for row in await columns.fetchall()}
         if "last_daily" not in column_names:
             await db.execute("ALTER TABLE users ADD COLUMN last_daily TEXT")
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS moderation_warnings (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (chat_id, user_id)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS moderation_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                reporter_id INTEGER NOT NULL,
+                reporter_name TEXT NOT NULL,
+                target_id INTEGER NOT NULL,
+                target_name TEXT NOT NULL,
+                message_text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL
+            )
+        """)
         await db.commit()
 
 
@@ -88,3 +122,86 @@ async def claim_daily(user_id: int):
         "level": new_level,
         "level_up": new_level > (xp // 100 + 1),
     }
+
+
+async def add_warning(chat_id: int, user_id: int, name: str, reason: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO moderation_warnings (chat_id, user_id, name, count)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT(chat_id, user_id)
+            DO UPDATE SET name = excluded.name, count = count + 1
+        """, (chat_id, user_id, name))
+        cursor = await db.execute(
+            "SELECT count FROM moderation_warnings WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
+        count = (await cursor.fetchone())[0]
+        await db.execute("""
+            INSERT INTO moderation_log (chat_id, user_id, name, action, reason, created_at)
+            VALUES (?, ?, ?, 'warning', ?, ?)
+        """, (chat_id, user_id, name, reason, datetime.now(timezone.utc).isoformat()))
+        await db.commit()
+        return count
+
+
+async def get_warning_count(chat_id: int, user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT count FROM moderation_warnings WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
+        row = await cursor.fetchone()
+        return row[0] if row else 0
+
+
+async def add_mod_log(chat_id: int, user_id: int, name: str, action: str, reason: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO moderation_log (chat_id, user_id, name, action, reason, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (chat_id, user_id, name, action, reason, datetime.now(timezone.utc).isoformat()))
+        await db.commit()
+
+
+async def create_report(chat_id: int, reporter_id: int, reporter_name: str,
+                        target_id: int, target_name: str, message_text: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            INSERT INTO reports
+            (chat_id, reporter_id, reporter_name, target_id, target_name, message_text, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
+        """, (chat_id, reporter_id, reporter_name, target_id, target_name,
+              message_text[:1000], datetime.now(timezone.utc).isoformat()))
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_open_reports(chat_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            SELECT id, reporter_name, target_name, message_text, created_at
+            FROM reports WHERE chat_id = ? AND status = 'open'
+            ORDER BY id DESC LIMIT 20
+        """, (chat_id,))
+        return await cursor.fetchall()
+
+
+async def resolve_report(chat_id: int, report_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE reports SET status = 'closed' WHERE chat_id = ? AND id = ? AND status = 'open'",
+            (chat_id, report_id),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def get_recent_mod_log(chat_id: int, limit: int = 15):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            SELECT name, action, reason, created_at
+            FROM moderation_log WHERE chat_id = ?
+            ORDER BY id DESC LIMIT ?
+        """, (chat_id, limit))
+        return await cursor.fetchall()
