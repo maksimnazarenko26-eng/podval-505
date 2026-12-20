@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -170,10 +170,12 @@ async def moderate_message(message: Message, bot: Bot):
 
 
 SHOP_ITEMS = {
-    "фонарь": ("Фонарь смотрителя", 30, "Помогает не споткнуться о смысл жизни."),
-    "значок": ("Значок Подвала 505", 50, "Официальная принадлежность к сомнительному учреждению."),
-    "чай": ("Подвальный чай", 15, "Тёплая жидкость неизвестного происхождения."),
-    "корона": ("Корона тараканьего короля", 100, "Власть над тремя тараканами и одной трубой."),
+    "фонарь": ("Фонарь смотрителя", 300, "Помогает не споткнуться о смысл жизни."),
+    "значок": ("Значок Подвала 505", 500, "Официальная принадлежность к сомнительному учреждению."),
+    "чай": ("Подвальный чай", 150, "Тёплая жидкость неизвестного происхождения."),
+    "корона": ("Корона тараканьего короля", 1000, "Власть над тремя тараканами и одной трубой."),
+    "варн": ("Жетон предупреждения", 200, "Одноразовый жетон: позволяет выдать предупреждение участнику."),
+    "мут": ("Печать тишины", 500, "Одноразовый предмет: позволяет выдать мут на 10 минут."),
 }
 
 
@@ -209,6 +211,64 @@ async def buy_command(message: Message):
         await message.answer("Сначала напиши /start.")
 
 
+async def use_item_command(message: Message, bot: Bot, item_id: str):
+    if not await sender_is_admin(message, bot):
+        return
+    user = replied_user(message)
+    if user is None:
+        await message.answer("Ответь этой командой на сообщение участника.")
+        return
+    if user.id == message.from_user.id:
+        await message.answer("На самого себя предмет не действует. Даже Подвал не настолько безнадёжен.")
+        return
+    try:
+        target = await bot.get_chat_member(message.chat.id, user.id)
+        if target.status in ("creator", "administrator"):
+            await message.answer("На администрацию эти предметы не действуют.")
+            return
+    except TelegramBadRequest:
+        await message.answer("Не удалось проверить участника.")
+        return
+
+    if not await consume_item(message.from_user.id, item_id):
+        item_name = "жетон предупреждения" if item_id == "варн" else "печать тишины"
+        await message.answer(f"У тебя нет предмета «{item_name}». Купи его в магазине.")
+        return
+
+    if item_id == "варн":
+        count = await add_warning(
+            message.chat.id, user.id, user.full_name, "Предупреждение предметом из магазина"
+        )
+        await add_mod_log(
+            message.chat.id, user.id, user.full_name, "item_warning",
+            f"Предупреждение от {message.from_user.full_name}"
+        )
+        await message.answer(
+            f"⚠️ Жетон использован. {user.full_name} получил предупреждение: {count}/{WARNINGS_TO_BAN}."
+        )
+        return
+
+    minutes = 10
+    try:
+        until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        await bot.restrict_chat_member(
+            message.chat.id, user.id,
+            permissions=ChatPermissions(can_send_messages=False),
+            until_date=until,
+        )
+        await add_mod_log(
+            message.chat.id, user.id, user.full_name, "item_mute",
+            f"Мут на {minutes} минут от {message.from_user.full_name}"
+        )
+        await message.answer(
+            f"🔇 Печать тишины использована. {user.full_name} получил мут на {minutes} минут."
+        )
+    except TelegramBadRequest:
+        # Возвращаем предмет, если Telegram не позволил применить мут.
+        await buy_item(message.from_user.id, item_id, "Печать тишины", 0)
+        await message.answer("Не удалось выдать мут. Предмет возвращён в инвентарь; проверь права бота.")
+
+
 @dp.message(Command("inventory"))
 async def inventory_command(message: Message):
     items = await get_inventory(message.from_user.id)
@@ -238,7 +298,8 @@ async def help_command(message: Message):
         "/shop — магазин Подвала\n"
         "/buy НАЗВАНИЕ — купить предмет\n"
         "/inventory — твои покупки\n"
-        "/rules — правила Подвала 505\n\n"
+        "/rules — правила Подвала 505\n"
+        "Предметы модерации: ответь «-варн» или «-мут» на сообщение (только админы, предмет расходуется).\n\n"
         "Модерация (ответь командой на сообщение участника):\n"
         "/ban — заблокировать\n"
         "/kick — удалить из группы\n"
@@ -574,6 +635,13 @@ async def talk_to_bot(message: Message, bot: Bot):
 
     # Обычные текстовые команды без слэша.
     command_text = text.lower().strip()
+    if command_text == "-варн":
+        await use_item_command(message, bot, "варн")
+        return
+    if command_text == "-мут":
+        await use_item_command(message, bot, "мут")
+        return
+
     if command_text in ("правила", "правила группы"):
         await message.answer(RULES)
         return
