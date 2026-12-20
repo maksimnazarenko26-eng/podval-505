@@ -289,3 +289,29 @@ async def get_inventory(user_id: int):
             (user_id,),
         )
         return await cursor.fetchall()
+
+
+async def consume_item(user_id: int, item_id: str):
+    """Списывает одну единицу предмета, если она есть."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT quantity FROM inventory WHERE user_id = ? AND item_id = ?",
+            (user_id, item_id),
+        )
+        row = await cursor.fetchone()
+        if row is None or row[0] < 1:
+            await db.rollback()
+            return False
+        if row[0] == 1:
+            await db.execute(
+                "DELETE FROM inventory WHERE user_id = ? AND item_id = ?",
+                (user_id, item_id),
+            )
+        else:
+            await db.execute(
+                "UPDATE inventory SET quantity = quantity - 1 WHERE user_id = ? AND item_id = ?",
+                (user_id, item_id),
+            )
+        await db.commit()
+        return True
