@@ -385,17 +385,8 @@ async def talk_to_bot(message: Message, bot: Bot):
     if message.chat.type == "private":
         prompt = text
     elif message.chat.type in ("group", "supergroup"):
-        me = await bot.get_me()
-        mention = f"@{me.username}" if me.username else ""
-        replied_to_bot = (
-            message.reply_to_message is not None
-            and message.reply_to_message.from_user is not None
-            and message.reply_to_message.from_user.id == me.id
-        )
-        mentioned = bool(mention and mention.lower() in text.lower())
-        if not (mentioned or replied_to_bot):
-            return
-        prompt = text.replace(mention, "").strip() if mention else text
+        # Отвечаем на обычные сообщения в группе, не требуя упоминания бота.
+        prompt = text
     else:
         return
 
