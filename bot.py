@@ -778,7 +778,7 @@ async def talk_to_bot(message: Message, bot: Bot):
     if command_text in ("звание", "мой ранг", "ранг"):
         await rank_command(message)
         return
-    if command_text in ("репутация", "дать репутацию", "похвалить"):
+    if command_text in ("репутация", "дать репутацию", "похвалить", "+"):
         await reputation_command(message)
         return
 
