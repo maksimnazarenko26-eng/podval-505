@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import aiosqlite
-from aiogram import Router, F
+from aiogram import Router, F, Bot
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 
 DB_PATH = "podval505.db"
@@ -131,13 +131,13 @@ async def maybe_start_event(message: Message):
         reply_markup=_keyboard(event_id, event)
     )
 
-async def start_manual_event(message: Message):
+async def start_manual_event(message: Message, bot: Bot):
     if message.chat.type not in ("group", "supergroup"):
         await message.answer("События можно запускать только в группе.")
         return
     if message.from_user is None:
         return
-    member = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
+    member = await bot.get_chat_member(message.chat.id, message.from_user.id)
     if member.status not in ("creator", "administrator"):
         await message.answer("Запускать события могут только администраторы.")
         return
@@ -164,6 +164,11 @@ async def start_manual_event(message: Message):
         "⏳ На участие есть 4 минуты. Каждый участник может сделать один ход.",
         reply_markup=_keyboard(event_id, event)
     )
+
+
+@router.message(F.text == "/startevent")
+async def startevent_command(message: Message, bot: Bot):
+    await start_manual_event(message, bot)
 
 
 @router.message(F.text == "/event")
