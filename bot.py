@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -559,6 +559,8 @@ async def talk_to_bot(message: Message, bot: Bot):
         await moderate_message(message, bot)
         if violation_reason(message):
             return
+        await get_or_create_user(message.from_user.id, message.from_user.full_name)
+        await award_activity(message.from_user.id, message.from_user.full_name)
 
     if message.chat.type == "private":
         prompt = text
