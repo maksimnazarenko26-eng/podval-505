@@ -239,17 +239,11 @@ async def event_choice(callback: CallbackQuery):
             "INSERT INTO event_participants(chat_id,event_id,user_id,choice,reward) VALUES(?,?,?,?,?)",
             (callback.message.chat.id, event_id, callback.from_user.id, choice, coins)
         )
-        await db.execute(
-            "INSERT OR IGNORE INTO users(user_id,name) VALUES(?,?)",
-            (callback.from_user.id, callback.from_user.full_name)
-        )
-        await db.execute(
-            "UPDATE users SET name=?, coins=coins+?, xp=xp+?, level=(xp+?) / 100 + 1 WHERE user_id=?",
-            (callback.from_user.full_name, coins, xp, xp, callback.from_user.id)
-        )
         await db.commit()
     await callback.answer("Ход принят!")
-    await callback.message.answer(
-        f"🎭 {callback.from_user.full_name}: {outcome}\n"
-        f"Награда: +{coins} 🪙 и +{xp} опыта."
-    )
+    result_text = f"🎭 {callback.from_user.full_name}: {outcome}\n"
+    if penalty:
+        result_text += f"Потеря: {penalty} 🪙. Опыт: +{xp}."
+    else:
+        result_text += f"Награда: +{coins} 🪙 и +{xp} опыта."
+    await callback.message.answer(result_text)
