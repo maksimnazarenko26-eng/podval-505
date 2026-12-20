@@ -888,16 +888,18 @@ async def talk_to_bot(message: Message, bot: Bot):
     if command_text in ("игры", "мини-игры", "мини игры"):
         await games_command(message)
         return
-    if command_text.startswith("монетка "):
-        message.text = "/coinflip " + text.split(maxsplit=1)[1]
+    if command_text in ("орёл", "орел", "решка") or command_text.startswith("монетка "):
+        choice = command_text if command_text in ("орёл", "орел", "решка") else text.split(maxsplit=1)[1]
+        message.text = "/coinflip " + choice
         await coinflip_command(message)
         return
-    if command_text.startswith("угадай "):
+    if command_text.startswith("угадай ") or command_text.startswith("число "):
         message.text = "/guess " + text.split(maxsplit=1)[1]
         await guess_command(message)
         return
-    if command_text.startswith("камень") or command_text.startswith("ножницы") or command_text.startswith("бумага"):
-        message.text = "/rps " + command_text
+    if command_text in ("камень", "ножницы", "бумага") or command_text.startswith(("камень ", "ножницы ", "бумага ")):
+        choice = next((word for word in ("камень", "ножницы", "бумага") if command_text.startswith(word)), command_text)
+        message.text = "/rps " + choice
         await rps_command(message)
         return
 
