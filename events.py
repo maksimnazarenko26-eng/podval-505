@@ -131,6 +131,41 @@ async def maybe_start_event(message: Message):
         reply_markup=_keyboard(event_id, event)
     )
 
+async def start_manual_event(message: Message):
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("События можно запускать только в группе.")
+        return
+    if message.from_user is None:
+        return
+    member = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
+    if member.status not in ("creator", "administrator"):
+        await message.answer("Запускать события могут только администраторы.")
+        return
+    active = await _active(message.chat.id)
+    if active:
+        await message.answer("Событие уже идёт. Сначала пусть Подвал переживёт это.")
+        return
+    event = random.choice(EVENTS)
+    event_id = f"{int(time.time())}-{random.randint(1000,9999)}"
+    now = datetime.now(timezone.utc)
+    ends = now + timedelta(seconds=EVENT_DURATION)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO random_events(chat_id,event_id,kind,ends_at,started_at) VALUES(?,?,?,?,?)",
+            (message.chat.id, event_id, event["kind"], ends.isoformat(), now.isoformat())
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO event_cooldowns(chat_id,last_started) VALUES(?,?)",
+            (message.chat.id, now.isoformat())
+        )
+        await db.commit()
+    await message.answer(
+        f"🛠 АДМИНИСТРАТОР ЗАПУСТИЛ СОБЫТИЕ\n\n{event['title']}\n{event['body']}\n\n"
+        "⏳ На участие есть 4 минуты. Каждый участник может сделать один ход.",
+        reply_markup=_keyboard(event_id, event)
+    )
+
+
 @router.message(F.text == "/event")
 async def event_status(message: Message):
     if message.chat.type not in ("group", "supergroup"):
