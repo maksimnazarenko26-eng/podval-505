@@ -64,6 +64,15 @@ async def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS active_mutes (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                until_at TEXT NOT NULL,
+                PRIMARY KEY (chat_id, user_id)
+            )
+        """)
         await db.commit()
 
 
@@ -315,3 +324,31 @@ async def consume_item(user_id: int, item_id: str):
             )
         await db.commit()
         return True
+
+
+async def save_active_mute(chat_id: int, user_id: int, until_at: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO active_mutes (chat_id, user_id, until_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(chat_id, user_id) DO UPDATE SET until_at = excluded.until_at
+        """, (chat_id, user_id, until_at))
+        await db.commit()
+
+
+async def get_active_mute(user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            SELECT chat_id, until_at FROM active_mutes
+            WHERE user_id = ? ORDER BY until_at DESC LIMIT 1
+        """, (user_id,))
+        return await cursor.fetchone()
+
+
+async def clear_active_mute(chat_id: int, user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM active_mutes WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
+        await db.commit()
