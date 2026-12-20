@@ -1,6 +1,9 @@
 import asyncio
 import logging
 import os
+import re
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot, Dispatcher, F
@@ -12,6 +15,20 @@ from database import init_db, get_or_create_user, get_stats, claim_daily
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
+
+# Базовые правила автомодерации. Список можно расширять.
+BAD_WORDS = (
+    "бля", "хуй", "пизд", "еба", "ёба", "ебл", "мудак",
+)
+MAX_MESSAGES = 5
+FLOOD_WINDOW = 8
+WARNINGS_TO_MUTE = 3
+MUTE_MINUTES = 10
+
+# Счётчики работают в памяти и сбрасываются при перезапуске бота.
+message_times = defaultdict(deque)
+warnings = defaultdict(int)
+recent_texts = defaultdict(deque)
 
 WELCOME = (
     "Добро пожаловать в Подвал 505.\n"
@@ -37,6 +54,99 @@ def replied_user(message: Message):
     return None
 
 
+def violation_reason(message: Message):
+    body = (message.text or message.caption or "").lower()
+    if not body:
+        return None
+
+    normalized = re.sub(r"[^а-яёa-z0-9]+", "", body)
+    if any(word in normalized for word in BAD_WORDS):
+        return "оскорбления и ненормативная лексика"
+
+    has_link = bool(
+        re.search(r"(https?://|www\.|t\.me/|telegram\.me/)", body, re.IGNORECASE)
+    )
+    if has_link:
+        return "ссылки без разрешения администрации"
+
+    if len(body) > 8 and body.count("!") >= 8:
+        return "злоупотребление знаками"
+
+    return None
+
+
+async def moderate_message(message: Message, bot: Bot):
+    if message.chat.type not in ("group", "supergroup") or message.from_user is None:
+        return
+    if message.from_user.is_bot:
+        return
+
+    try:
+        member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+        if member.status in ("creator", "administrator"):
+            return
+    except TelegramBadRequest:
+        return
+
+    reason = violation_reason(message)
+    key = (message.chat.id, message.from_user.id)
+    now = time.monotonic()
+    history = message_times[key]
+    while history and now - history[0] > FLOOD_WINDOW:
+        history.popleft()
+    history.append(now)
+
+    if reason is None and len(history) > MAX_MESSAGES:
+        reason = "флуд (слишком много сообщений за короткое время)"
+
+    if reason is None:
+        text = (message.text or message.caption or "").strip().lower()
+        if text:
+            repeated = recent_texts[key]
+            while repeated and now - repeated[0][0] > 30:
+                repeated.popleft()
+            if any(old_text == text for _, old_text in repeated):
+                reason = "повтор одинаковых сообщений"
+            repeated.append((now, text))
+
+    if reason is None:
+        return
+
+    try:
+        await message.delete()
+    except TelegramBadRequest:
+        # Без права удаления бот не сможет убрать нарушение.
+        return
+
+    warnings[key] += 1
+    count = warnings[key]
+    if count >= WARNINGS_TO_MUTE:
+        try:
+            until = datetime.now(timezone.utc) + timedelta(minutes=MUTE_MINUTES)
+            await bot.restrict_chat_member(
+                message.chat.id,
+                message.from_user.id,
+                permissions=ChatPermissions(can_send_messages=False),
+                until_date=until,
+            )
+            warnings[key] = 0
+            await message.answer(
+                f"🔇 {message.from_user.full_name} получил мут на {MUTE_MINUTES} минут. "
+                f"Причина: {reason}. Три предупреждения — и тишина."
+            )
+        except TelegramBadRequest:
+            await message.answer(
+                f"⚠️ {message.from_user.full_name}: нарушение — {reason}. "
+                "Это третье предупреждение, но у бота нет нужных прав для мута."
+            )
+    else:
+        await message.answer(
+            f"⚠️ {message.from_user.full_name}, нарушение: {reason}. "
+            f"Предупреждение {count}/{WARNINGS_TO_MUTE}. "
+            "После третьего будет временный мут."
+        )
+
+
 @dp.message(CommandStart())
 async def start(message: Message):
     await get_or_create_user(message.from_user.id, message.from_user.full_name)
@@ -55,7 +165,8 @@ async def help_command(message: Message):
         "/ban — заблокировать\n"
         "/kick — удалить из группы\n"
         "/mute [минуты] — ограничить сообщения (по умолчанию 10 минут)\n"
-        "/unmute — снять ограничение"
+        "/unmute — снять ограничение\n\n"
+        "Автомодерация: удаляет мат, ссылки и флуд; после трёх предупреждений выдаёт мут на 10 минут."
     )
 
 
@@ -143,18 +254,7 @@ async def mute_member(message: Message, bot: Bot):
         return
 
     until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
-    permissions = ChatPermissions(
-        can_send_messages=False,
-        can_send_audios=False,
-        can_send_documents=False,
-        can_send_photos=False,
-        can_send_videos=False,
-        can_send_video_notes=False,
-        can_send_voice_notes=False,
-        can_send_polls=False,
-        can_send_other_messages=False,
-        can_add_web_page_previews=False,
-    )
+    permissions = ChatPermissions(can_send_messages=False)
     try:
         await bot.restrict_chat_member(
             message.chat.id, user.id, permissions=permissions, until_date=until
@@ -201,6 +301,11 @@ async def welcome_new_members(message: Message):
             f"Здравствуй, {member.full_name}. Добро пожаловать в Подвал 505. "
             "Выход там же, где и здравый смысл — где-то потерялся."
         )
+
+
+@dp.message(F.chat.type.in_({"group", "supergroup"}))
+async def auto_moderation(message: Message, bot: Bot):
+    await moderate_message(message, bot)
 
 
 async def main():
