@@ -21,7 +21,17 @@ async def init_db():
             await db.execute("ALTER TABLE users ADD COLUMN last_daily TEXT")
         if "last_activity" not in column_names:
             await db.execute("ALTER TABLE users ADD COLUMN last_activity TEXT")
+        if "reputation" not in column_names:
+            await db.execute("ALTER TABLE users ADD COLUMN reputation INTEGER NOT NULL DEFAULT 0")
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS reputation_votes (
+                giver_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                vote_date TEXT NOT NULL,
+                PRIMARY KEY (giver_id, target_id, vote_date)
+            )
+        """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS inventory (
                 user_id INTEGER NOT NULL,
@@ -92,13 +102,13 @@ async def get_or_create_user(user_id: int, name: str):
 async def get_stats(user_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
-            "SELECT coins, xp, level FROM users WHERE user_id = ?",
+            "SELECT coins, xp, level, reputation FROM users WHERE user_id = ?",
             (user_id,),
         )
         row = await cursor.fetchone()
     if row is None:
-        return {"coins": 0, "xp": 0, "level": 1}
-    return {"coins": row[0], "xp": row[1], "level": row[2]}
+        return {"coins": 0, "xp": 0, "level": 1, "reputation": 0}
+    return {"coins": row[0], "xp": row[1], "level": row[2], "reputation": row[3]}
 
 
 async def claim_daily(user_id: int):
@@ -142,6 +152,30 @@ async def claim_daily(user_id: int):
         "level": new_level,
         "level_up": new_level > (xp // 100 + 1),
     }
+
+
+async def give_reputation(giver_id: int, giver_name: str, target_id: int):
+    """Один участник может повысить репутацию другому один раз в день."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT 1 FROM reputation_votes WHERE giver_id = ? AND target_id = ? AND vote_date = ?",
+            (giver_id, target_id, today),
+        )
+        if await cursor.fetchone():
+            await db.rollback()
+            return "already"
+        await db.execute(
+            "INSERT INTO reputation_votes (giver_id, target_id, vote_date) VALUES (?, ?, ?)",
+            (giver_id, target_id, today),
+        )
+        await db.execute(
+            "UPDATE users SET reputation = reputation + 1 WHERE user_id = ?",
+            (target_id,),
+        )
+        await db.commit()
+        return "ok"
 
 
 async def add_warning(chat_id: int, user_id: int, name: str, reason: str):
