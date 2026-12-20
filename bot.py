@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -167,6 +167,58 @@ async def moderate_message(message: Message, bot: Bot):
             f"Предупреждение {count}/{WARNINGS_TO_BAN}. "
             f"На третьем — мут, на пятом — автобан."
         )
+
+
+SHOP_ITEMS = {
+    "фонарь": ("Фонарь смотрителя", 30, "Помогает не споткнуться о смысл жизни."),
+    "значок": ("Значок Подвала 505", 50, "Официальная принадлежность к сомнительному учреждению."),
+    "чай": ("Подвальный чай", 15, "Тёплая жидкость неизвестного происхождения."),
+    "корона": ("Корона тараканьего короля", 100, "Власть над тремя тараканами и одной трубой."),
+}
+
+
+@dp.message(Command("shop"))
+async def shop_command(message: Message):
+    lines = ["🛒 Магазин Подвала 505", "Покупка: /buy название"]
+    for item_id, (name, price, description) in SHOP_ITEMS.items():
+        lines.append(f"\n{name} — {price} 🪙\n{description}\nКоманда: /buy {item_id}")
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("buy"))
+async def buy_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Напиши, что купить. Например: /buy фонарь")
+        return
+    item_id = parts[1].strip().lower()
+    item = SHOP_ITEMS.get(item_id)
+    if item is None:
+        await message.answer("Такого товара нет. Посмотри /shop.")
+        return
+    name, price, description = item
+    result = await buy_item(message.from_user.id, item_id, name, price)
+    if result == "not_enough":
+        stats = await get_stats(message.from_user.id)
+        await message.answer(f"Не хватает монет. Цена: {price} 🪙, у тебя: {stats['coins']} 🪙.")
+    elif result == "ok":
+        stats = await get_stats(message.from_user.id)
+        await message.answer(f"✅ Куплено: {name}.\nОстаток: {stats['coins']} 🪙\nПредмет добавлен в /inventory.")
+    else:
+        await message.answer("Сначала напиши /start.")
+
+
+@dp.message(Command("inventory"))
+async def inventory_command(message: Message):
+    items = await get_inventory(message.from_user.id)
+    if not items:
+        await message.answer("🎒 Инвентарь пуст. Даже пыль пока не признала тебя владельцем.")
+        return
+    lines = ["🎒 Твой инвентарь:"]
+    for name, quantity in items:
+        lines.append(f"• {name} × {quantity}")
+    await message.answer("\n".join(lines))
 
 
 @dp.message(CommandStart())
