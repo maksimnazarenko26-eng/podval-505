@@ -23,6 +23,15 @@ async def init_db():
             await db.execute("ALTER TABLE users ADD COLUMN last_activity TEXT")
 
         await db.execute("""
+            CREATE TABLE IF NOT EXISTS inventory (
+                user_id INTEGER NOT NULL,
+                item_id TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (user_id, item_id)
+            )
+        """)
+        await db.execute("""
             CREATE TABLE IF NOT EXISTS moderation_warnings (
                 chat_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
@@ -249,3 +258,34 @@ async def award_activity(user_id: int, name: str, cooldown_seconds: int = 60):
             "level": new_level,
             "level_up": new_level > level,
         }
+
+
+async def buy_item(user_id: int, item_id: str, item_name: str, price: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute("SELECT coins FROM users WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        if row is None:
+            await db.rollback()
+            return "no_user"
+        if row[0] < price:
+            await db.rollback()
+            return "not_enough"
+        await db.execute("UPDATE users SET coins = coins - ? WHERE user_id = ?", (price, user_id))
+        await db.execute("""
+            INSERT INTO inventory (user_id, item_id, item_name, quantity)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT(user_id, item_id)
+            DO UPDATE SET quantity = quantity + 1
+        """, (user_id, item_id, item_name))
+        await db.commit()
+        return "ok"
+
+
+async def get_inventory(user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT item_name, quantity FROM inventory WHERE user_id = ? ORDER BY item_name",
+            (user_id,),
+        )
+        return await cursor.fetchall()
