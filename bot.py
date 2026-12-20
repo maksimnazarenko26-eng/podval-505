@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import init_db, get_or_create_user, get_stats, claim_daily
+from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -24,11 +24,11 @@ BAD_WORDS = (
 MAX_MESSAGES = 5
 FLOOD_WINDOW = 8
 WARNINGS_TO_MUTE = 3
+WARNINGS_TO_BAN = 5
 MUTE_MINUTES = 10
 
 # Счётчики работают в памяти и сбрасываются при перезапуске бота.
 message_times = defaultdict(deque)
-warnings = defaultdict(int)
 recent_texts = defaultdict(deque)
 
 WELCOME = (
@@ -119,9 +119,27 @@ async def moderate_message(message: Message, bot: Bot):
         # Без права удаления бот не сможет убрать нарушение.
         return
 
-    warnings[key] += 1
-    count = warnings[key]
-    if count >= WARNINGS_TO_MUTE:
+    count = await add_warning(
+        message.chat.id, message.from_user.id, message.from_user.full_name, reason
+    )
+
+    if count >= WARNINGS_TO_BAN:
+        try:
+            await bot.ban_chat_member(message.chat.id, message.from_user.id)
+            await add_mod_log(
+                message.chat.id, message.from_user.id, message.from_user.full_name,
+                "autoban", f"Достигнуто {count} предупреждений; последнее нарушение: {reason}"
+            )
+            await message.answer(
+                f"⛔ {message.from_user.full_name} получил автоматический бан. "
+                f"Накоплено предупреждений: {count}. Подвал закрывает дверь."
+            )
+        except TelegramBadRequest:
+            await message.answer(
+                f"⚠️ {message.from_user.full_name}: предупреждение {count}. "
+                "Автобан не сработал — проверь права бота."
+            )
+    elif count == WARNINGS_TO_MUTE:
         try:
             until = datetime.now(timezone.utc) + timedelta(minutes=MUTE_MINUTES)
             await bot.restrict_chat_member(
@@ -130,21 +148,24 @@ async def moderate_message(message: Message, bot: Bot):
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until,
             )
-            warnings[key] = 0
+            await add_mod_log(
+                message.chat.id, message.from_user.id, message.from_user.full_name,
+                "automute", f"{MUTE_MINUTES} минут; {reason}"
+            )
             await message.answer(
                 f"🔇 {message.from_user.full_name} получил мут на {MUTE_MINUTES} минут. "
-                f"Причина: {reason}. Три предупреждения — и тишина."
+                f"Предупреждение {count}/{WARNINGS_TO_BAN}. Причина: {reason}."
             )
         except TelegramBadRequest:
             await message.answer(
-                f"⚠️ {message.from_user.full_name}: нарушение — {reason}. "
-                "Это третье предупреждение, но у бота нет нужных прав для мута."
+                f"⚠️ {message.from_user.full_name}: предупреждение {count}. "
+                "Не удалось выдать мут — проверь права бота."
             )
     else:
         await message.answer(
             f"⚠️ {message.from_user.full_name}, нарушение: {reason}. "
-            f"Предупреждение {count}/{WARNINGS_TO_MUTE}. "
-            "После третьего будет временный мут."
+            f"Предупреждение {count}/{WARNINGS_TO_BAN}. "
+            f"На третьем — мут, на пятом — автобан."
         )
 
 
@@ -167,8 +188,14 @@ async def help_command(message: Message):
         "/ban — заблокировать\n"
         "/kick — удалить из группы\n"
         "/mute [минуты] — ограничить сообщения (по умолчанию 10 минут)\n"
-        "/unmute — снять ограничение\n\n"
-        "Автомодерация: удаляет мат, ссылки и флуд; после трёх предупреждений выдаёт мут на 10 минут."
+        "/unmute — снять ограничение\n"
+        "/warn — выдать предупреждение (ответом)\n"
+        "/warnings — посмотреть предупреждения (ответом на сообщение или своё)\n"
+        "/report — пожаловаться (ответом на сообщение)\n"
+        "/reports — открытые жалобы (админам)\n"
+        "/resolve НОМЕР — закрыть жалобу\n"
+        "/modlog — журнал модерации (админам)\n\n"
+        "Автомодерация: удаляет нарушения; на 3 предупреждениях выдаёт мут на 10 минут, на 5 — автобан."
     )
 
 
@@ -294,6 +321,115 @@ async def unmute_member(message: Message, bot: Bot):
         await message.answer(f"🔊 {user.full_name} снова может говорить. Постарайся не зря.")
     except TelegramBadRequest:
         await message.answer("Не получилось снять мут. Проверь права бота и статус цели.")
+
+
+@dp.message(Command("warn"))
+async def warn_member(message: Message, bot: Bot):
+    if not await sender_is_admin(message, bot):
+        return
+    user = replied_user(message)
+    if user is None:
+        await message.answer("Ответь командой /warn на сообщение участника.")
+        return
+    try:
+        target = await bot.get_chat_member(message.chat.id, user.id)
+        if target.status in ("creator", "administrator"):
+            await message.answer("Администраторов предупреждать через бота нельзя.")
+            return
+    except TelegramBadRequest:
+        await message.answer("Не удалось проверить участника.")
+        return
+    count = await add_warning(
+        message.chat.id, user.id, user.full_name, "Предупреждение от администратора"
+    )
+    await add_mod_log(message.chat.id, user.id, user.full_name, "manual_warning", "Предупреждение от администратора")
+    await message.answer(
+        f"⚠️ {user.full_name} получил предупреждение. Всего: {count}/{WARNINGS_TO_BAN}. "
+        "На третьем — мут, на пятом — автобан при следующем нарушении."
+    )
+
+
+@dp.message(Command("warnings"))
+async def warnings_command(message: Message, bot: Bot):
+    user = replied_user(message)
+    target_user = user or message.from_user
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("Счётчик предупреждений доступен в группе.")
+        return
+    count = await get_warning_count(message.chat.id, target_user.id)
+    await message.answer(f"⚠️ Предупреждения {target_user.full_name}: {count}/{WARNINGS_TO_BAN}.")
+
+
+@dp.message(Command("report"))
+async def report_command(message: Message):
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("Жалобы можно отправлять только в группе.")
+        return
+    target = replied_user(message)
+    if target is None:
+        await message.answer("Ответь командой /report на сообщение, на которое жалуешься.")
+        return
+    if target.id == message.from_user.id:
+        await message.answer("Жаловаться на самого себя — это уже отдельный уровень.")
+        return
+    report_id = await create_report(
+        message.chat.id, message.from_user.id, message.from_user.full_name,
+        target.id, target.full_name, message.reply_to_message.text or message.reply_to_message.caption or "[сообщение без текста]"
+    )
+    await message.answer(f"📨 Жалоба №{report_id} передана администрации. Решение принимает человек, не подвальная крыса.")
+
+
+@dp.message(Command("reports"))
+async def reports_command(message: Message, bot: Bot):
+    if not await sender_is_admin(message, bot):
+        return
+    reports = await get_open_reports(message.chat.id)
+    if not reports:
+        await message.answer("📭 Открытых жалоб нет. Подвал подозрительно спокоен.")
+        return
+    lines = ["📨 Открытые жалобы:"]
+    for report_id, reporter, target, body, created_at in reports:
+        lines.append(f"№{report_id}: {reporter} → {target}\nТекст: {body[:250]}")
+    await message.answer("\n\n".join(lines))
+
+
+@dp.message(Command("resolve"))
+async def resolve_command(message: Message, bot: Bot):
+    if not await sender_is_admin(message, bot):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].isdigit():
+        await message.answer("Укажи номер жалобы: /resolve 12")
+        return
+    report_id = int(parts[1])
+    if await resolve_report(message.chat.id, report_id):
+        await message.answer(f"✅ Жалоба №{report_id} закрыта.")
+    else:
+        await message.answer("Не нашёл открытую жалобу с таким номером.")
+
+
+@dp.message(Command("modlog"))
+async def modlog_command(message: Message, bot: Bot):
+    if not await sender_is_admin(message, bot):
+        return
+    rows = await get_recent_mod_log(message.chat.id)
+    if not rows:
+        await message.answer("📘 Журнал пока пуст.")
+        return
+    labels = {
+        "warning": "Предупреждение",
+        "manual_warning": "Предупреждение админа",
+        "automute": "Автомут",
+        "autoban": "Автобан",
+        "ban": "Бан",
+        "kick": "Кик",
+        "mute": "Мут",
+        "unmute": "Размут",
+    }
+    lines = ["📘 Последние действия модерации:"]
+    for name, action, reason, created_at in rows:
+        lines.append(f"• {labels.get(action, action)}: {name} — {reason} ({created_at[:16]})")
+    await message.answer("\n".join(lines))
 
 
 @dp.message(F.new_chat_members)
