@@ -377,6 +377,11 @@ async def talk_to_bot(message: Message, bot: Bot):
     if not text or text.startswith("/"):
         return
 
+    if message.chat.type in ("group", "supergroup"):
+        await moderate_message(message, bot)
+        if violation_reason(message):
+            return
+
     if message.chat.type == "private":
         prompt = text
     elif message.chat.type in ("group", "supergroup"):
