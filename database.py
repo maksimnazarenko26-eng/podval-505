@@ -386,3 +386,33 @@ async def clear_active_mute(chat_id: int, user_id: int):
             (chat_id, user_id),
         )
         await db.commit()
+
+
+
+async def award_minigame(user_id: int, coins: int = 0, xp: int = 0):
+    """Начисляет награду за мини-игру и обновляет уровень."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT coins, xp, level FROM users WHERE user_id = ?",
+            (user_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            await db.rollback()
+            return None
+        old_coins, old_xp, old_level = row
+        new_coins = max(0, old_coins + coins)
+        new_xp = max(0, old_xp + xp)
+        new_level = new_xp // 100 + 1
+        await db.execute(
+            "UPDATE users SET coins = ?, xp = ?, level = ? WHERE user_id = ?",
+            (new_coins, new_xp, new_level, user_id),
+        )
+        await db.commit()
+        return {
+            "coins": new_coins,
+            "xp": new_xp,
+            "level": new_level,
+            "level_up": new_level > old_level,
+        }
