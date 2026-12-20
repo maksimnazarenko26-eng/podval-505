@@ -175,22 +175,66 @@ async def event_choice(callback: CallbackQuery):
             return
 
         kind = active[1]
+        penalty = 0
         if kind == "scavenge":
-            coins = random.randint(8, 25)
-            xp = random.randint(3, 8)
-            outcome = random.choice(["Внутри оказались монеты и записка от бывшего смотрителя.", "На тебя посмотрел маленький таракан в каске.", "Ты нашёл тайник, который официально не существовал."])
+            if random.random() < 0.25:
+                coins = -random.randint(5, 12)
+                xp = random.randint(1, 3)
+                penalty = -coins
+                outcome = "Ящик оказался ловушкой! Изнутри выскочил пружинный таракан и утащил часть твоих монет."
+            else:
+                coins = random.randint(8, 25)
+                xp = random.randint(3, 8)
+                outcome = random.choice(["Внутри оказались монеты и записка от бывшего смотрителя.", "На тебя посмотрел маленький таракан в каске.", "Ты нашёл тайник, который официально не существовал."])
         elif kind == "reactor":
-            coins = 18 if choice in ("fix", "cool") else 4
-            xp = 10 if choice in ("fix", "cool") else 2
-            outcome = {"fix":"Ты починил котёл. Он недовольно, но работает.","cool":"Котёл остыл. Подвал временно не сварился.","run":"Ты спасся. Котёл осудил тебя молча."}[choice]
+            if choice == "run":
+                coins, xp = -5, 2
+                penalty = 5
+                outcome = "Ты убежал, но по дороге уронил 5 монет. Котёл осудил тебя молча."
+            else:
+                coins, xp = 18, 10
+                outcome = "Ты починил котёл. Подвал спасён, а котёл теперь должен тебе уважение."
         elif kind == "rat":
-            coins = {"pay":5,"distract":22,"fight":12}.get(choice, 5)
-            xp = {"pay":2,"distract":10,"fight":7}.get(choice, 2)
-            outcome = {"pay":"Король принял дань и выдал подозрительную квитанцию.","distract":"Ты отвлёк короля и вынес часть его запасов.","fight":"Король отступил, но записал твоё имя в список неприятных двуногих."}.get(choice, "Сделано.")
+            if choice == "pay":
+                coins, xp = -5, 2
+                penalty = 5
+                outcome = "Король принял дань. Пять монет официально стали налогом на существование."
+            elif choice == "distract":
+                coins, xp = 22, 10
+                outcome = "Ты отвлёк короля и вынес часть его запасов."
+            else:
+                if random.random() < 0.35:
+                    coins, xp = -10, 3
+                    penalty = 10
+                    outcome = "Король оказался сильнее. Он забрал 10 монет и назначил тебя почётным пугалом."
+                else:
+                    coins, xp = 12, 7
+                    outcome = "Король отступил, но записал твоё имя в список неприятных двуногих."
         else:
-            coins = {"505":20,"404":10,"000":3}.get(choice, 3)
-            xp = {"505":10,"404":5,"000":1}.get(choice, 1)
-            outcome = {"505":"Сигнал оказался сообщением от самого Подвала.","404":"Ты услышал координаты несуществующей комнаты.","000":"В ответ кто-то тихо произнёс твоё имя."}.get(choice, "Сигнал затих.")
+            if choice == "505":
+                coins, xp = 20, 10
+                outcome = "Сигнал оказался сообщением от самого Подвала."
+            elif choice == "404":
+                coins, xp = 10, 5
+                outcome = "Ты услышал координаты несуществующей комнаты."
+            else:
+                coins, xp = -8, 1
+                penalty = 8
+                outcome = "Частота 000 была ошибкой. Из стены высунулась рука и забрала 8 монет."
+        await db.execute(
+            "INSERT OR IGNORE INTO users(user_id,name,coins,xp,level) VALUES(?,?,0,0,1)",
+            (callback.from_user.id, callback.from_user.full_name)
+        )
+        if coins < 0:
+            await db.execute(
+                "UPDATE users SET name=?, coins=MAX(0, coins+?), xp=xp+?, level=(xp+?) / 100 + 1 WHERE user_id=?",
+                (callback.from_user.full_name, coins, xp, xp, callback.from_user.id)
+            )
+        else:
+            await db.execute(
+                "UPDATE users SET name=?, coins=coins+?, xp=xp+?, level=(xp+?) / 100 + 1 WHERE user_id=?",
+                (callback.from_user.full_name, coins, xp, xp, callback.from_user.id)
+            )
         await db.execute(
             "INSERT INTO event_participants(chat_id,event_id,user_id,choice,reward) VALUES(?,?,?,?,?)",
             (callback.message.chat.id, event_id, callback.from_user.id, choice, coins)
