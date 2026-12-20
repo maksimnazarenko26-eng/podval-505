@@ -377,6 +377,29 @@ async def talk_to_bot(message: Message, bot: Bot):
     if not text or text.startswith("/"):
         return
 
+    # Обычные текстовые команды без слэша.
+    command_text = text.lower().strip()
+    if command_text in ("правила", "правила группы"):
+        await message.answer(RULES)
+        return
+    if command_text in ("помощь", "команды"):
+        await help_command(message)
+        return
+    if command_text in ("бан", "забанить"):
+        await ban_member(message, bot)
+        return
+    if command_text in ("кик", "выгнать"):
+        await kick_member(message, bot)
+        return
+    if command_text in ("размут", "снять мут", "размьют"):
+        await unmute_member(message, bot)
+        return
+    if command_text == "мут" or command_text.startswith("мут "):
+        # Поддерживаем «мут» и «мут 15» в ответ на сообщение участника.
+        message.text = "/mute" + text[3:]
+        await mute_member(message, bot)
+        return
+
     if message.chat.type in ("group", "supergroup"):
         await moderate_message(message, bot)
         if violation_reason(message):
