@@ -66,6 +66,14 @@ async def init_events():
                 last_started TEXT NOT NULL
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS event_results (
+                chat_id INTEGER NOT NULL,
+                event_id TEXT NOT NULL,
+                result_text TEXT NOT NULL,
+                PRIMARY KEY(chat_id, event_id)
+            )
+        """)
         await db.commit()
 
 def _keyboard(event_id, event):
@@ -207,6 +215,14 @@ async def event_choice(callback: CallbackQuery):
         return
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
+            "SELECT result_text FROM event_results WHERE chat_id=? AND event_id=?",
+            (callback.message.chat.id, event_id)
+        )
+        resolved = await cur.fetchone()
+        if resolved:
+            await callback.answer("Общее решение уже принято. Поздно, совет тараканов проголосовал.", show_alert=True)
+            return
+        cur = await db.execute(
             "SELECT 1 FROM event_participants WHERE chat_id=? AND event_id=? AND user_id=?",
             (callback.message.chat.id, event_id, callback.from_user.id)
         )
@@ -279,6 +295,49 @@ async def event_choice(callback: CallbackQuery):
             "INSERT INTO event_participants(chat_id,event_id,user_id,choice,reward) VALUES(?,?,?,?,?)",
             (callback.message.chat.id, event_id, callback.from_user.id, choice, coins)
         )
+        # После трёх участников Подвал подводит общий итог по большинству голосов.
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM event_participants WHERE chat_id=? AND event_id=?",
+            (callback.message.chat.id, event_id)
+        )
+        participant_count = (await cur.fetchone())[0]
+        group_result = None
+        if participant_count >= 3:
+            cur = await db.execute(
+                "SELECT choice, COUNT(*) AS votes FROM event_participants "
+                "WHERE chat_id=? AND event_id=? GROUP BY choice ORDER BY votes DESC",
+                (callback.message.chat.id, event_id)
+            )
+            vote_rows = await cur.fetchall()
+            highest = max(row[1] for row in vote_rows)
+            winners = [row[0] for row in vote_rows if row[1] == highest]
+            winning_choice = random.choice(winners)
+            good_choices = {
+                "scavenge": {"open"},
+                "reactor": {"fix", "cool"},
+                "rat": {"distract", "fight"},
+                "signal": {"505", "404"},
+            }
+            if winning_choice in good_choices.get(kind, set()):
+                group_result = "🏆 Большинство помогло Подвалу! Все участники события получают бонус: +10 🪙 и +5 опыта."
+                bonus_coins, bonus_xp = 10, 5
+            else:
+                group_result = "☠️ Большинство выбрало неудачный путь. Каждый участник события теряет 3 🪙."
+                bonus_coins, bonus_xp = -3, 0
+            cur = await db.execute(
+                "SELECT user_id FROM event_participants WHERE chat_id=? AND event_id=?",
+                (callback.message.chat.id, event_id)
+            )
+            participant_ids = await cur.fetchall()
+            for (participant_id,) in participant_ids:
+                await db.execute(
+                    "UPDATE users SET coins=MAX(0, coins+?), xp=xp+?, level=(xp+?) / 100 + 1 WHERE user_id=?",
+                    (bonus_coins, bonus_xp, bonus_xp, participant_id)
+                )
+            await db.execute(
+                "INSERT INTO event_results(chat_id,event_id,result_text) VALUES(?,?,?)",
+                (callback.message.chat.id, event_id, group_result)
+            )
         await db.commit()
     await callback.answer("Ход принят!")
     result_text = f"🎭 {callback.from_user.full_name}: {outcome}\n"
@@ -287,3 +346,7 @@ async def event_choice(callback: CallbackQuery):
     else:
         result_text += f"Награда: +{coins} 🪙 и +{xp} опыта."
     await callback.message.answer(result_text)
+    if group_result:
+        await callback.message.answer(
+            f"📊 ОБЩИЙ ИТОГ СОБЫТИЯ\nУчастников: {participant_count}\n{group_result}"
+        )
