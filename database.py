@@ -19,6 +19,8 @@ async def init_db():
         column_names = {row[1] for row in await columns.fetchall()}
         if "last_daily" not in column_names:
             await db.execute("ALTER TABLE users ADD COLUMN last_daily TEXT")
+        if "last_activity" not in column_names:
+            await db.execute("ALTER TABLE users ADD COLUMN last_activity TEXT")
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS moderation_warnings (
@@ -205,3 +207,45 @@ async def get_recent_mod_log(chat_id: int, limit: int = 15):
             ORDER BY id DESC LIMIT ?
         """, (chat_id, limit))
         return await cursor.fetchall()
+
+
+async def award_activity(user_id: int, name: str, cooldown_seconds: int = 60):
+    """Начисляет небольшую награду не чаще одного раза в минуту."""
+    now = datetime.now(timezone.utc)
+    now_text = now.isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO users (user_id, name) VALUES (?, ?)",
+            (user_id, name),
+        )
+        cursor = await db.execute(
+            "SELECT last_activity, xp, level FROM users WHERE user_id = ?",
+            (user_id,),
+        )
+        row = await cursor.fetchone()
+        last_activity, xp, level = row
+        if last_activity:
+            try:
+                previous = datetime.fromisoformat(last_activity)
+                if (now - previous).total_seconds() < cooldown_seconds:
+                    await db.commit()
+                    return {"awarded": False, "xp": 0, "coins": 0, "level_up": False}
+            except ValueError:
+                pass
+
+        new_xp = xp + 2
+        new_level = new_xp // 100 + 1
+        await db.execute(
+            """UPDATE users
+               SET name = ?, coins = coins + 1, xp = ?, level = ?, last_activity = ?
+               WHERE user_id = ?""",
+            (name, new_xp, new_level, now_text, user_id),
+        )
+        await db.commit()
+        return {
+            "awarded": True,
+            "xp": 2,
+            "coins": 1,
+            "level": new_level,
+            "level_up": new_level > level,
+        }
