@@ -577,6 +577,16 @@ async def talk_to_bot(message: Message, bot: Bot):
     if command_text in ("правила", "правила группы"):
         await message.answer(RULES)
         return
+    if command_text in ("магазин", "лавка"):
+        await shop_command(message)
+        return
+    if command_text in ("инвентарь", "мои вещи", "мои покупки"):
+        await inventory_command(message)
+        return
+    if command_text.startswith("купить "):
+        message.text = "/buy " + text[7:].strip()
+        await buy_command(message)
+        return
     if command_text in ("помощь", "команды"):
         await help_command(message)
         return
