@@ -375,7 +375,7 @@ async def help_command(message: Message):
         "/startevent — запустить событие (только админам)\n"
         "/shop — магазин Подвала\n"
         "/buy НАЗВАНИЕ — купить предмет\n"
-        "/inventory — твои покупки\n"
+        "/inventory — твои покупки\n"        "/achievements — твои достижения\n"
         "/rules — правила Подвала 505\n"
         "Сократить собственный мут можно в личке с ботом: «использовать чай», «использовать фонарь» или «использовать корона».\n\n"
         "Модерация (ответь командой на сообщение участника):\n"
@@ -447,6 +447,34 @@ async def reputation_command(message: Message):
     else:
         stats = await get_stats(target.id)
         await message.answer(f"⭐ Репутация {target.full_name} повышена! Теперь: {stats['reputation']}.")
+
+
+ACHIEVEMENTS = [
+    ("первый_шаг", "🚪 Первый шаг", "Достичь 2 уровня", lambda s: s["level"] >= 2),
+    ("обитатель", "🪑 Обжился", "Достичь 5 уровня", lambda s: s["level"] >= 5),
+    ("завсегдатай", "🔑 Свой человек", "Достичь 10 уровня", lambda s: s["level"] >= 10),
+    ("копилка", "🪙 Первая копилка", "Накопить 100 монет", lambda s: s["coins"] >= 100),
+    ("богач", "💰 Подвальный магнат", "Накопить 1000 монет", lambda s: s["coins"] >= 1000),
+    ("уважение", "⭐ Уважаемый", "Получить 10 репутации", lambda s: s["reputation"] >= 10),
+    ("легенда", "👑 Легенда Подвала", "Получить 30 репутации", lambda s: s["reputation"] >= 30),
+]
+
+
+@dp.message(Command("achievements"))
+async def achievements_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    stats = await get_stats(message.from_user.id)
+    unlocked = 0
+    lines = ["🏆 Достижения Подвала 505", ""]
+    for key, title, description, condition in ACHIEVEMENTS:
+        done = condition(stats)
+        if done:
+            unlocked += 1
+        mark = "✅" if done else "🔒"
+        lines.append(f"{mark} {title} — {description}")
+    lines.append("")
+    lines.append(f"Открыто: {unlocked}/{len(ACHIEVEMENTS)}")
+    await message.answer("\n".join(lines))
 
 
 @dp.message(Command("daily"))
@@ -776,6 +804,10 @@ async def talk_to_bot(message: Message, bot: Bot):
         return
     if command_text == "-мут":
         await use_item_command(message, bot, "мут")
+        return
+
+    if command_text in ("достижения", "мои достижения"):
+        await achievements_command(message)
         return
 
     if command_text in ("профиль", "мой профиль"):
