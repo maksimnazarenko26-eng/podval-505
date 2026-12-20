@@ -13,9 +13,11 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
 from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute)
+from events import router as events_router, init_events, maybe_start_event
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
+dp.include_router(events_router)
 
 # Базовые правила автомодерации. Список можно расширять.
 BAD_WORDS = (
@@ -754,6 +756,9 @@ async def talk_to_bot(message: Message, bot: Bot):
     if not text or text.startswith("/"):
         return
 
+    if message.chat.type in ("group", "supergroup"):
+        await maybe_start_event(message)
+
     # Использование предметов для сокращения собственного мута — только в личке.
     command_text = text.lower().strip()
     if message.chat.type == "private" and command_text.startswith("использовать "):
@@ -862,6 +867,7 @@ async def main():
     if not TOKEN:
         raise RuntimeError("Не задан BOT_TOKEN. Добавь токен в переменные окружения хостинга.")
     await init_db()
+    await init_events()
     bot = Bot(TOKEN)
     await dp.start_polling(bot)
 
