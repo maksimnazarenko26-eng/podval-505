@@ -1,4 +1,5 @@
 import aiosqlite
+from datetime import datetime, timezone
 
 DB_PATH = "podval505.db"
 
@@ -14,6 +15,10 @@ async def init_db():
                 level INTEGER NOT NULL DEFAULT 1
             )
         """)
+        columns = await db.execute("PRAGMA table_info(users)")
+        column_names = {row[1] for row in await columns.fetchall()}
+        if "last_daily" not in column_names:
+            await db.execute("ALTER TABLE users ADD COLUMN last_daily TEXT")
         await db.commit()
 
 
@@ -40,3 +45,46 @@ async def get_stats(user_id: int):
     if row is None:
         return {"coins": 0, "xp": 0, "level": 1}
     return {"coins": row[0], "xp": row[1], "level": row[2]}
+
+
+async def claim_daily(user_id: int):
+    today = datetime.now(timezone.utc).date().isoformat()
+    coins_reward = 25
+    xp_reward = 10
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT last_daily, coins, xp FROM users WHERE user_id = ?",
+            (user_id,),
+        )
+        row = await cursor.fetchone()
+
+        if row is None:
+            await db.rollback()
+            return {"claimed": False, "reason": "no_user"}
+
+        last_daily, coins, xp = row
+        if last_daily == today:
+            await db.rollback()
+            return {"claimed": False, "reason": "already_claimed"}
+
+        new_xp = xp + xp_reward
+        new_level = new_xp // 100 + 1
+        await db.execute(
+            """
+            UPDATE users
+            SET coins = coins + ?, xp = ?, level = ?, last_daily = ?
+            WHERE user_id = ?
+            """,
+            (coins_reward, new_xp, new_level, today, user_id),
+        )
+        await db.commit()
+
+    return {
+        "claimed": True,
+        "coins": coins_reward,
+        "xp": xp_reward,
+        "level": new_level,
+        "level_up": new_level > (xp // 100 + 1),
+    }
