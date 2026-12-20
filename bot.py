@@ -726,6 +726,10 @@ async def talk_to_bot(message: Message, bot: Bot):
         await use_item_command(message, bot, "мут")
         return
 
+    if command_text in ("профиль", "мой профиль"):
+        await profile(message)
+        return
+
     if command_text in ("правила", "правила группы"):
         await message.answer(RULES)
         return
