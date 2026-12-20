@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -148,6 +148,7 @@ async def moderate_message(message: Message, bot: Bot):
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until,
             )
+            await save_active_mute(message.chat.id, message.from_user.id, until.isoformat())
             await add_mod_log(
                 message.chat.id, message.from_user.id, message.from_user.full_name,
                 "automute", f"{MUTE_MINUTES} минут; {reason}"
@@ -170,10 +171,10 @@ async def moderate_message(message: Message, bot: Bot):
 
 
 SHOP_ITEMS = {
-    "фонарь": ("Фонарь смотрителя", 300, "Помогает не споткнуться о смысл жизни."),
+    "фонарь": ("Фонарь смотрителя", 300, "В личном чате с ботом сокращает мут на 15 минут."),
     "значок": ("Значок Подвала 505", 500, "Официальная принадлежность к сомнительному учреждению."),
-    "чай": ("Подвальный чай", 150, "Тёплая жидкость неизвестного происхождения."),
-    "корона": ("Корона тараканьего короля", 1000, "Власть над тремя тараканами и одной трубой."),
+    "чай": ("Подвальный чай", 150, "В личном чате с ботом сокращает мут на 5 минут."),
+    "корона": ("Корона тараканьего короля", 1000, "В личном чате с ботом полностью снимает мут."),
     "варн": ("Жетон предупреждения", 200, "Одноразовый жетон: позволяет выдать предупреждение участнику."),
     "мут": ("Печать тишины", 500, "Одноразовый предмет: позволяет выдать мут на 10 минут."),
 }
@@ -269,6 +270,78 @@ async def use_item_command(message: Message, bot: Bot, item_id: str):
         await message.answer("Не удалось выдать мут. Предмет возвращён в инвентарь; проверь права бота.")
 
 
+
+async def use_mute_reduction(message: Message, bot: Bot, item_id: str):
+    """Игрок использует предмет в личке, чтобы сократить собственный мут."""
+    record = await get_active_mute(message.from_user.id)
+    if not record:
+        await message.answer("Активного мута не найдено. Подвал пока разрешает тебе говорить.")
+        return
+
+    chat_id, until_text = record
+    try:
+        until = datetime.fromisoformat(until_text)
+        now = datetime.now(timezone.utc)
+        remaining = (until - now).total_seconds()
+        if remaining <= 0:
+            await clear_active_mute(chat_id, message.from_user.id)
+            await message.answer("Твой мут уже закончился. Можешь возвращаться в общество.")
+            return
+
+        member = await bot.get_chat_member(chat_id, message.from_user.id)
+        if member.status != "restricted":
+            await clear_active_mute(chat_id, message.from_user.id)
+            await message.answer("В этой группе у тебя уже нет мута.")
+            return
+
+        if item_id == "чай":
+            reduction = 5 * 60
+            item_name = "Подвальный чай"
+        elif item_id == "фонарь":
+            reduction = 15 * 60
+            item_name = "Фонарь смотрителя"
+        else:
+            reduction = remaining
+            item_name = "Корона тараканьего короля"
+
+        if not await consume_item(message.from_user.id, item_id):
+            await message.answer(f"У тебя нет предмета «{item_name}». Купи его в магазине.")
+            return
+
+        new_remaining = max(0, remaining - reduction)
+        if new_remaining <= 0:
+            chat = await bot.get_chat(chat_id)
+            permissions = chat.permissions or ChatPermissions(
+                can_send_messages=True, can_send_audios=True,
+                can_send_documents=True, can_send_photos=True,
+                can_send_videos=True, can_send_video_notes=True,
+                can_send_voice_notes=True, can_send_polls=True,
+                can_send_other_messages=True, can_add_web_page_previews=True,
+            )
+            await bot.restrict_chat_member(chat_id, message.from_user.id, permissions=permissions)
+            await clear_active_mute(chat_id, message.from_user.id)
+            await message.answer(f"👑 {item_name} использован. Мут полностью снят! Возвращайся в группу.")
+        else:
+            new_until = now + timedelta(seconds=new_remaining)
+            await bot.restrict_chat_member(
+                chat_id, message.from_user.id,
+                permissions=ChatPermissions(can_send_messages=False),
+                until_date=new_until,
+            )
+            await save_active_mute(chat_id, message.from_user.id, new_until.isoformat())
+            minutes_left = max(1, int((new_remaining + 59) // 60))
+            await message.answer(
+                f"✨ {item_name} использован. Мут сокращён. Осталось примерно {minutes_left} мин."
+            )
+        await add_mod_log(
+            chat_id, message.from_user.id, message.from_user.full_name,
+            "mute_reduction", f"Использован предмет: {item_name}"
+        )
+    except (TelegramBadRequest, ValueError) as error:
+        await message.answer("Не удалось изменить мут. Напиши администрации, если предмет пропал.")
+        logging.warning("Mute reduction failed for user %s: %s", message.from_user.id, error)
+
+
 @dp.message(Command("inventory"))
 async def inventory_command(message: Message):
     items = await get_inventory(message.from_user.id)
@@ -299,7 +372,7 @@ async def help_command(message: Message):
         "/buy НАЗВАНИЕ — купить предмет\n"
         "/inventory — твои покупки\n"
         "/rules — правила Подвала 505\n"
-        "Предметы модерации: ответь «-варн» или «-мут» на сообщение (только админы, предмет расходуется).\n\n"
+        "Сократить собственный мут можно в личке с ботом: «использовать чай», «использовать фонарь» или «использовать корона».\n\n"
         "Модерация (ответь командой на сообщение участника):\n"
         "/ban — заблокировать\n"
         "/kick — удалить из группы\n"
@@ -406,6 +479,7 @@ async def mute_member(message: Message, bot: Bot):
         await bot.restrict_chat_member(
             message.chat.id, user.id, permissions=permissions, until_date=until
         )
+        await save_active_mute(message.chat.id, user.id, until.isoformat())
         await add_mod_log(message.chat.id, user.id, user.full_name, "mute", f"Мут на {minutes} минут")
         await message.answer(f"🔇 {user.full_name} отправлен в режим тишины на {minutes} мин.")
     except TelegramBadRequest:
@@ -437,6 +511,7 @@ async def unmute_member(message: Message, bot: Bot):
         await bot.restrict_chat_member(
             message.chat.id, user.id, permissions=permissions
         )
+        await clear_active_mute(message.chat.id, user.id)
         await add_mod_log(message.chat.id, user.id, user.full_name, "unmute", "Мут снят администратором")
         await message.answer(f"🔊 {user.full_name} снова может говорить. Постарайся не зря.")
     except TelegramBadRequest:
@@ -633,8 +708,17 @@ async def talk_to_bot(message: Message, bot: Bot):
     if not text or text.startswith("/"):
         return
 
-    # Обычные текстовые команды без слэша.
+    # Использование предметов для сокращения собственного мута — только в личке.
     command_text = text.lower().strip()
+    if message.chat.type == "private" and command_text.startswith("использовать "):
+        item_id = command_text.replace("использовать ", "", 1).strip()
+        if item_id in ("чай", "фонарь", "корона"):
+            await use_mute_reduction(message, bot, item_id)
+        else:
+            await message.answer("Можно использовать: чай, фонарь или корона. Например: использовать чай")
+        return
+
+    # Обычные текстовые команды без слэша.
     if command_text == "-варн":
         await use_item_command(message, bot, "варн")
         return
