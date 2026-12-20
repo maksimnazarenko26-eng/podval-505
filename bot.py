@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute, award_minigame)
 from events import router as events_router, init_events, maybe_start_event
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -376,7 +376,7 @@ async def help_command(message: Message):
         "/startevent — запустить событие (только админам)\n"
         "/shop — магазин Подвала\n"
         "/buy НАЗВАНИЕ — купить предмет\n"
-        "/inventory — твои покупки\n"
+        "/inventory — твои покупки\n"        "/games — мини-игры Подвала\n"
         "/achievements — твои достижения\n"
         "/rules — правила Подвала 505\n"
         "Сократить собственный мут можно в личке с ботом: «использовать чай», «использовать фонарь» или «использовать корона».\n\n"
@@ -477,6 +477,79 @@ async def achievements_command(message: Message):
     lines.append("")
     lines.append(f"Открыто: {unlocked}/{len(ACHIEVEMENTS)}")
     await message.answer("\n".join(lines))
+
+
+@dp.message(Command("games"))
+async def games_command(message: Message):
+    await message.answer(
+        "🎮 Мини-игры Подвала 505\\n\\n"
+        "/coinflip орёл или /coinflip решка — подбросить монету. Победа: +10 🪙\\n"
+        "/guess число — угадай число от 1 до 5. Победа: +20 🪙 и +10 XP\\n"
+        "/rps камень, /rps ножницы или /rps бумага — сыграть со смотрителем. "
+        "Победа: +8 🪙, ничья: +3 🪙.\\n\\n"
+        "Игры бесплатные: монеты на кон не ставятся."
+    )
+
+
+@dp.message(Command("coinflip"))
+async def coinflip_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    parts = (message.text or "").split(maxsplit=1)
+    choice = parts[1].strip().lower() if len(parts) > 1 else ""
+    aliases = {"орел": "орёл", "орёл": "орёл", "решка": "решка"}
+    choice = aliases.get(choice, choice)
+    if choice not in ("орёл", "решка"):
+        await message.answer("Выбери сторону: /coinflip орёл или /coinflip решка")
+        return
+    result = random.choice(("орёл", "решка"))
+    if choice == result:
+        await award_minigame(message.from_user.id, coins=10)
+        await message.answer(f"🪙 Выпало: {result}! Ты угадал и получил +10 монет.")
+    else:
+        await message.answer(f"🪙 Выпало: {result}. Не угадал. Монета сегодня явно на чьей-то зарплате.")
+
+
+@dp.message(Command("guess"))
+async def guess_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Укажи число от 1 до 5. Например: /guess 3")
+        return
+    choice = int(parts[1].strip())
+    if not 1 <= choice <= 5:
+        await message.answer("Число должно быть от 1 до 5.")
+        return
+    secret = random.randint(1, 5)
+    if choice == secret:
+        result = await award_minigame(message.from_user.id, coins=20, xp=10)
+        extra = f"\\n⬆️ Новый уровень: {result['level']}!" if result and result["level_up"] else ""
+        await message.answer(f"🎯 Верно! Загаданное число — {secret}. Награда: +20 🪙 и +10 XP.{extra}")
+    else:
+        await message.answer(f"Мимо! Я загадал число {secret}. Попробуй ещё раз.")
+
+
+@dp.message(Command("rps"))
+async def rps_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    parts = (message.text or "").split(maxsplit=1)
+    choice = parts[1].strip().lower() if len(parts) > 1 else ""
+    aliases = {"камень": "камень", "ножницы": "ножницы", "бумага": "бумага"}
+    choice = aliases.get(choice, choice)
+    if choice not in aliases:
+        await message.answer("Выбери: /rps камень, /rps ножницы или /rps бумага")
+        return
+    bot_choice = random.choice(("камень", "ножницы", "бумага"))
+    beats = {"камень": "ножницы", "ножницы": "бумага", "бумага": "камень"}
+    if choice == bot_choice:
+        await award_minigame(message.from_user.id, coins=3)
+        outcome = "Ничья. Держи +3 монеты за отсутствие кровопролития."
+    elif beats[choice] == bot_choice:
+        await award_minigame(message.from_user.id, coins=8)
+        outcome = "Ты победил! Награда: +8 монет."
+    else:
+        outcome = "Я победил. Монеты остаются в казне Подвала."
+    await message.answer(f"✊ Ты: {choice}\\n🤖 Я: {bot_choice}\\n{outcome}")
 
 
 @dp.message(Command("daily"))
@@ -810,6 +883,22 @@ async def talk_to_bot(message: Message, bot: Bot):
 
     if command_text in ("достижения", "мои достижения"):
         await achievements_command(message)
+        return
+
+    if command_text in ("игры", "мини-игры", "мини игры"):
+        await games_command(message)
+        return
+    if command_text.startswith("монетка "):
+        message.text = "/coinflip " + text.split(maxsplit=1)[1]
+        await coinflip_command(message)
+        return
+    if command_text.startswith("угадай "):
+        message.text = "/guess " + text.split(maxsplit=1)[1]
+        await guess_command(message)
+        return
+    if command_text.startswith("камень") or command_text.startswith("ножницы") or command_text.startswith("бумага"):
+        message.text = "/rps " + command_text
+        await rps_command(message)
         return
 
     if command_text in ("профиль", "мой профиль"):
