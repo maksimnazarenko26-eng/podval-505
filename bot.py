@@ -6,7 +6,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
 
-from database import init_db, get_or_create_user, get_stats
+from database import init_db, get_or_create_user, get_stats, claim_daily
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -31,8 +31,8 @@ async def help_command(message: Message):
         "/start — начать\n"
         "/help — список команд\n"
         "/profile — твой профиль\n"
-        "/daily — ежедневная награда (скоро)\n\n"
-        "Модерация и развлечения появятся в следующих обновлениях."
+        "/daily — получить ежедневную награду\n\n"
+        "Заходи каждый день — подвал любит постоянных жильцов."
     )
 
 
@@ -49,8 +49,25 @@ async def profile(message: Message):
 
 
 @dp.message(Command("daily"))
-async def daily_soon(message: Message):
-    await message.answer("Ежедневная награда пока спит. Разбудим её в следующем обновлении.")
+async def daily(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    result = await claim_daily(message.from_user.id)
+
+    if not result["claimed"]:
+        await message.answer(
+            "Ты уже забрал сегодняшнюю подачку.\n"
+            "Следующая выдача — после смены календаря. Не пытайся обмануть время, оно здесь главный администратор."
+        )
+        return
+
+    text = (
+        "🪙 Ежедневная награда получена!\n"
+        f"+{result['coins']} монет\n"
+        f"+{result['xp']} опыта"
+    )
+    if result["level_up"]:
+        text += f"\n\n⬆️ Новый уровень: {result['level']}!"
+    await message.answer(text)
 
 
 @dp.message(F.new_chat_members)
@@ -65,7 +82,7 @@ async def welcome_new_members(message: Message):
 async def main():
     logging.basicConfig(level=logging.INFO)
     if not TOKEN:
-        raise RuntimeError("Не задан BOT_TOKEN. Добавь токен в GitHub Secrets.")
+        raise RuntimeError("Не задан BOT_TOKEN. Добавь токен в переменные окружения хостинга.")
     await init_db()
     bot = Bot(TOKEN)
     await dp.start_polling(bot)
