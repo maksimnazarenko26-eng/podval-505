@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute)
 
 TOKEN = os.getenv("BOT_TOKEN")
 dp = Dispatcher()
@@ -392,12 +392,56 @@ async def help_command(message: Message):
 async def profile(message: Message):
     await get_or_create_user(message.from_user.id, message.from_user.full_name)
     stats = await get_stats(message.from_user.id)
+    title = get_title(stats["level"])
     await message.answer(
         f"🕯 Профиль: {message.from_user.full_name}\n"
+        f"Звание: {title}\n"
+        f"Репутация: {stats['reputation']} ⭐\n"
         f"Уровень: {stats['level']}\n"
         f"Монеты: {stats['coins']}\n"
         f"Опыт: {stats['xp']}"
     )
+
+
+def get_title(level: int) -> str:
+    if level >= 30:
+        return "👑 Хозяин Подвала"
+    if level >= 20:
+        return "🕯 Старший смотритель"
+    if level >= 10:
+        return "🔑 Завсегдатай"
+    if level >= 5:
+        return "🪑 Обитатель Подвала"
+    return "📦 Новоприбывший"
+
+
+@dp.message(Command("rank"))
+async def rank_command(message: Message):
+    await get_or_create_user(message.from_user.id, message.from_user.full_name)
+    stats = await get_stats(message.from_user.id)
+    await message.answer(
+        f"🏅 Звание: {get_title(stats['level'])}\n"
+        f"⭐ Репутация: {stats['reputation']}\n"
+        f"Уровень: {stats['level']}"
+    )
+
+
+@dp.message(Command("rep"))
+async def reputation_command(message: Message):
+    target = replied_user(message)
+    if target is None:
+        await message.answer("Ответь на сообщение участника командой /rep, чтобы повысить его репутацию.")
+        return
+    if target.id == message.from_user.id:
+        await message.answer("Сам себе репутацию не выдашь. Даже здесь есть предел наглости.")
+        return
+    await get_or_create_user(target.id, target.full_name)
+    result = await give_reputation(message.from_user.id, message.from_user.full_name, target.id)
+    if result == "already":
+        await message.answer("Ты уже повышал репутацию этому участнику сегодня. Завтра бюрократия обновится.")
+    else:
+        stats = await get_stats(target.id)
+        await message.answer(f"⭐ Репутация {target.full_name} повышена! Теперь: {stats['reputation']}.")
 
 
 @dp.message(Command("daily"))
@@ -728,6 +772,12 @@ async def talk_to_bot(message: Message, bot: Bot):
 
     if command_text in ("профиль", "мой профиль"):
         await profile(message)
+        return
+    if command_text in ("звание", "мой ранг", "ранг"):
+        await rank_command(message)
+        return
+    if command_text in ("репутация", "дать репутацию", "похвалить"):
+        await reputation_command(message)
         return
 
     if command_text in ("правила", "правила группы"):
