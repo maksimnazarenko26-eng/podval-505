@@ -243,6 +243,7 @@ async def ban_member(message: Message, bot: Bot):
         return
     try:
         await bot.ban_chat_member(message.chat.id, user.id)
+        await add_mod_log(message.chat.id, user.id, user.full_name, "ban", "Бан командой администратора")
         await message.answer(f"🚪 {user.full_name} отправлен за дверь. Ключ изъят.")
     except TelegramBadRequest:
         await message.answer("Не получилось заблокировать участника. Проверь права бота и статус цели.")
@@ -259,6 +260,7 @@ async def kick_member(message: Message, bot: Bot):
     try:
         await bot.ban_chat_member(message.chat.id, user.id)
         await bot.unban_chat_member(message.chat.id, user.id, only_if_banned=True)
+        await add_mod_log(message.chat.id, user.id, user.full_name, "kick", "Удалён командой администратора")
         await message.answer(f"👢 {user.full_name} удалён из группы. Вернуться может самостоятельно.")
     except TelegramBadRequest:
         await message.answer("Не получилось удалить участника. Проверь права бота и статус цели.")
@@ -288,6 +290,7 @@ async def mute_member(message: Message, bot: Bot):
         await bot.restrict_chat_member(
             message.chat.id, user.id, permissions=permissions, until_date=until
         )
+        await add_mod_log(message.chat.id, user.id, user.full_name, "mute", f"Мут на {minutes} минут")
         await message.answer(f"🔇 {user.full_name} отправлен в режим тишины на {minutes} мин.")
     except TelegramBadRequest:
         await message.answer("Не получилось выдать мут. Проверь права бота и статус цели.")
@@ -318,6 +321,7 @@ async def unmute_member(message: Message, bot: Bot):
         await bot.restrict_chat_member(
             message.chat.id, user.id, permissions=permissions
         )
+        await add_mod_log(message.chat.id, user.id, user.full_name, "unmute", "Мут снят администратором")
         await message.answer(f"🔊 {user.full_name} снова может говорить. Постарайся не зря.")
     except TelegramBadRequest:
         await message.answer("Не получилось снять мут. Проверь права бота и статус цели.")
@@ -520,6 +524,21 @@ async def talk_to_bot(message: Message, bot: Bot):
         return
     if command_text in ("помощь", "команды"):
         await help_command(message)
+        return
+    if command_text in ("предупреждение", "варн"):
+        await warn_member(message, bot)
+        return
+    if command_text in ("жалоба", "пожаловаться"):
+        await report_command(message)
+        return
+    if command_text in ("жалобы", "открытые жалобы"):
+        await reports_command(message, bot)
+        return
+    if command_text in ("журнал", "журнал модерации"):
+        await modlog_command(message, bot)
+        return
+    if command_text in ("предупреждения", "сколько предупреждений"):
+        await warnings_command(message, bot)
         return
     if command_text in ("бан", "забанить"):
         await ban_member(message, bot)
