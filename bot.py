@@ -967,11 +967,33 @@ async def talk_to_bot(message: Message, bot: Bot):
         await award_activity(message.from_user.id, message.from_user.full_name)
 
     if message.chat.type == "private":
+        # В личном чате каждое сообщение адресовано боту.
         prompt = text
     elif message.chat.type in ("group", "supergroup"):
-        # Отвечаем на обычные сообщения в группе, не требуя упоминания бота.
+        # В группе отвечаем только когда участник явно зовёт бота:
+        # упоминает @PoDvAL505_bot, отвечает на сообщение бота
+        # или начинает сообщение со слова «бот» / «подвал».
+        bot_username = "podval505_bot"
+        mentioned = bool(re.search(r"@"+re.escape(bot_username)+r"\\b", text, re.IGNORECASE))
+        replied_to_bot = bool(
+            message.reply_to_message
+            and message.reply_to_message.from_user
+            and message.reply_to_message.from_user.is_bot
+        )
+        call_match = re.match(r"^\\s*(бот|подвал)\\b[,:!?.\\s-]*", text, re.IGNORECASE)
+        if not (mentioned or replied_to_bot or call_match):
+            return
         prompt = text
+        if call_match:
+            prompt = text[call_match.end():].strip()
+        prompt = re.sub(r"@"+re.escape(bot_username)+r"\\b", "", prompt, flags=re.IGNORECASE).strip()
+        if not prompt and replied_to_bot:
+            prompt = text
     else:
+        return
+
+    if not prompt:
+        await message.reply("Звал? Я здесь. Только не говори, что опять потолок заговорил.")
         return
 
     lowered = prompt.lower()
