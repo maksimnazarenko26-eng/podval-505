@@ -464,9 +464,9 @@ ACHIEVEMENTS = [
 
 
 @dp.message(Command("top"))
-async def top_command(message: Message):
+async def top_command(message: Message, category_override=None):
     parts = (message.text or "").split(maxsplit=1)
-    category = parts[1].strip().lower() if len(parts) > 1 else "уровень"
+    category = (category_override if category_override is not None else (parts[1].strip().lower() if len(parts) > 1 else "уровень"))
     aliases = {
         "уровень": "level", "уровню": "level", "опыт": "level", "xp": "level",
         "монеты": "coins", "богатство": "coins", "деньги": "coins",
@@ -939,8 +939,7 @@ async def talk_to_bot(message: Message, bot: Bot):
 
     if command_text in ("топ", "рейтинг", "лидеры") or command_text.startswith(("топ ", "рейтинг ", "лидеры ")):
         suffix = command_text.split(maxsplit=1)[1] if " " in command_text else ""
-        message.text = "/top" + ((" " + suffix) if suffix else "")
-        await top_command(message)
+        await top_command(message, suffix.lower() if suffix else "уровень")
         return
 
     if command_text in ("достижения", "мои достижения"):
