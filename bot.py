@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.types import ChatPermissions, Message
 
-from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute, award_minigame)
+from database import (init_db, get_or_create_user, get_stats, claim_daily, give_reputation, add_warning, get_warning_count, add_mod_log, create_report, get_open_reports, resolve_report, get_recent_mod_log, award_activity, buy_item, get_inventory, consume_item, save_active_mute, get_active_mute, clear_active_mute, award_minigame, get_leaderboard)
 from events import router as events_router, init_events, maybe_start_event
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -462,6 +462,61 @@ ACHIEVEMENTS = [
 ]
 
 
+@dp.message(Command("top"))
+async def top_command(message: Message):
+    parts = (message.text or "").split(maxsplit=1)
+    category = parts[1].strip().lower() if len(parts) > 1 else "уровень"
+    aliases = {
+        "уровень": "level", "уровню": "level", "опыт": "level", "xp": "level",
+        "монеты": "coins", "богатство": "coins", "деньги": "coins",
+        "репутация": "reputation", "репутации": "reputation",
+        "достижения": "achievements", "ачивки": "achievements",
+    }
+    if category not in aliases:
+        await message.answer(
+            "🏆 Выбери рейтинг: /top уровень, /top монеты, "
+            "/top репутация или /top достижения."
+        )
+        return
+
+    kind = aliases[category]
+    rows = await get_leaderboard("all" if kind == "achievements" else kind, 100)
+    if kind == "achievements":
+        ranked = []
+        for user_id, name, coins, xp, level, reputation in rows:
+            stats = {"coins": coins, "xp": xp, "level": level, "reputation": reputation}
+            count = sum(1 for _, _, _, condition in ACHIEVEMENTS if condition(stats))
+            ranked.append((count, user_id, name, coins, xp, level, reputation))
+        ranked.sort(key=lambda row: (row[0], row[5], row[4], row[6], row[3]), reverse=True)
+        title = "🏆 ТОП по достижениям"
+        value_label = "достиж."
+    else:
+        title, value_label = {
+            "level": ("🎖 ТОП по уровню", "ур."),
+            "coins": ("🪙 ТОП по богатству", "монет"),
+            "reputation": ("⭐ ТОП по репутации", "реп."),
+        }[kind]
+        ranked = [
+            ((level if kind == "level" else coins if kind == "coins" else reputation),
+             user_id, name, coins, xp, level, reputation)
+            for user_id, name, coins, xp, level, reputation in rows
+        ]
+
+    if not ranked:
+        await message.answer("Пока рейтинг пуст. Подвал ждёт первых жильцов.")
+        return
+
+    lines = [title, ""]
+    medals = ("🥇", "🥈", "🥉")
+    for position, row in enumerate(ranked[:10], start=1):
+        value, user_id, name, coins, xp, level, reputation = row
+        medal = medals[position - 1] if position <= 3 else f"{position}."
+        lines.append(f"{medal} {name} — {value} {value_label}")
+    lines.append("")
+    lines.append(f"Всего участников в рейтинге: {len(ranked)}")
+    await message.answer("\n".join(lines))
+
+
 @dp.message(Command("achievements"))
 async def achievements_command(message: Message):
     await get_or_create_user(message.from_user.id, message.from_user.full_name)
@@ -879,6 +934,12 @@ async def talk_to_bot(message: Message, bot: Bot):
         return
     if command_text == "-мут":
         await use_item_command(message, bot, "мут")
+        return
+
+    if command_text in ("топ", "рейтинг", "лидеры") or command_text.startswith(("топ ", "рейтинг ", "лидеры ")):
+        suffix = command_text.split(maxsplit=1)[1] if " " in command_text else ""
+        message.text = "/top" + ((" " + suffix) if suffix else "")
+        await top_command(message)
         return
 
     if command_text in ("достижения", "мои достижения"):
