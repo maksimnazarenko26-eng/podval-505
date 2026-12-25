@@ -416,3 +416,26 @@ async def award_minigame(user_id: int, coins: int = 0, xp: int = 0):
             "level": new_level,
             "level_up": new_level > old_level,
         }
+
+
+
+async def get_leaderboard(category: str = "level", limit: int = 100):
+    """Возвращает зарегистрированных участников для рейтинга."""
+    order_columns = {
+        "level": "level DESC, xp DESC, coins DESC",
+        "coins": "coins DESC, level DESC, xp DESC",
+        "reputation": "reputation DESC, level DESC, coins DESC",
+        "all": "level DESC, xp DESC, reputation DESC, coins DESC",
+    }
+    order_by = order_columns.get(category, order_columns["level"])
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"""
+            SELECT user_id, name, coins, xp, level, reputation
+            FROM users
+            ORDER BY {order_by}
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 500)),),
+        )
+        return await cursor.fetchall()
